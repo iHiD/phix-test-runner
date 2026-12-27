@@ -1,0 +1,15 @@
+include maze.e
+
+move()
+if can_move() then
+    turn_left()
+else
+    turn_right()
+end if
+
+procedure finish()
+    puts(1, "finished\n")
+    abort(3)
+end procedure
+
+finish()

@@ -29,3 +29,12 @@ docker run \
     --workdir /opt/test-runner \
     --entrypoint /opt/test-runner/bin/run-tests.sh \
     exercism/phix-test-runner
+
+# Test bin/build-program.sh and bin/run-program.sh in the same image
+docker run \
+    --rm \
+    --network none \
+    --tmpfs /tmp:exec \
+    --workdir /opt/test-runner \
+    --entrypoint /opt/test-runner/bin/run-program-tests.sh \
+    exercism/phix-test-runner
