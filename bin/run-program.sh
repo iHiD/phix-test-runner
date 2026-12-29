@@ -9,6 +9,7 @@
 # Environment:
 # INTEROP_CALLS and INTEROP_REPLIES are the paths of two named pipes, set by the caller.
 # The program inherits them, and its library uses them to talk to the caller.
+# WORLDS_LINE_LIMIT is the number of lines to report before the tracer stops (10000 if unset).
 
 # Output:
 # The program's output, error output and exit code.
@@ -25,9 +26,15 @@ fi
 # the pipe until it closes also reads the program's calls.
 if [ -n "${INTEROP_CALLS:-}" ]; then
     exec 9> "${INTEROP_CALLS}"
-    printf '@launched\tprograms.stdout\n' >&9
+    printf '@launched\tprograms.stdout\tprograms.executed_lines\n' >&9
 fi
 
 cd "$1" || exit 1
 
-exec ./main
+# p interprets main.exw, because only an interpreted program reaches pTrace.e, which
+# the Dockerfile patches to send each line of main.exw that runs, and each variable it
+# changes, to the calls pipe. WORLDS_TRACE turns that on.
+# -batch stops p printing the error report and waiting for the Enter key after an error,
+# because interop.e reports the error from ex.err.
+export WORLDS_TRACE=1
+exec p -batch main.exw

@@ -1,0 +1,14 @@
+include maze.e
+
+function walk(integer n)
+    integer done = 0
+    for i = 1 to n do
+        move()
+        done += 1
+    end for
+    return done
+end function
+
+integer steps
+steps = walk(2)
+sequence names = {"a", "b"}
