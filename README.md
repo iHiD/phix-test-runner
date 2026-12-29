@@ -58,13 +58,24 @@ When you've made modifications to the code that will result in a new "golden" st
 
 ## Run a program
 
-`bin/build-program.sh <program-dir>` compiles `main.exw` in that directory to an executable named `main`, once.
-`bin/run-program.sh <program-dir>` runs that executable once.
+`bin/build-program.sh <program-dir>` compiles `main.exw` in that directory to an executable named `main`, once, which reports any compile error.
+`bin/run-program.sh <program-dir>` runs `main.exw` once, interpreted by `p`.
 The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named pipes before it starts the script, and the program's library uses them.
 The program's output, error output and exit code are its own.
 `bin/run-program-tests.sh` tests both scripts with the programs in `program-tests`, and `bin/run-tests-in-docker.sh` runs it after the golden tests.
 
-`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's feature: `@launched`, then `programs.stdout`, separated by tabs.
+`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout` and `programs.executed_lines`, separated by tabs.
+
+### Tracing lines
+
+The Dockerfile rebuilds `p` with `program/phix-1.0.5a-worlds.patch`.
+With `WORLDS_TRACE` set, the patched compiler puts a trace call at the start of every line of `main.exw`, and the patched debugger (`builtins/VM/pTrace.e`) answers each call.
+It sends `@line_started` for the line, and `@variable_changed` for each variable of `main.exw` that the previous line changed, in the running routine or at file level.
+A routine's parameters are reported on the line that declares it.
+An `end for` line reports the `for` line, because that is where the loop steps its counter, and every other `end` line is skipped.
+A program compiled with `-c` has no trace calls, so `bin/run-program.sh` runs `main.exw` interpreted.
+After `WORLDS_LINE_LIMIT` lines (10000 if unset) the tracer sends `@lines_stopped` and turns itself off.
+File-level variables that are set without any code, such as `integer steps = 0`, have their value before the first line runs, so they are not reported.
 
 [test-runners]: https://github.com/exercism/docs/tree/main/building/tooling/test-runners
 [golden]: https://ro-che.info/articles/2017-12-04-golden-tests

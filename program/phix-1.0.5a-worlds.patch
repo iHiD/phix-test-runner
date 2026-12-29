@@ -1,0 +1,428 @@
+diff -ru a/builtins/VM/pTrace.e b/builtins/VM/pTrace.e
+--- a/builtins/VM/pTrace.e	2026-12-29 02:49:34
++++ b/builtins/VM/pTrace.e	2026-12-29 02:49:34
+@@ -189,6 +189,7 @@
+ 
+ --DEV rename as traceon?
+ integer tracelevel = 0
++if sequence(getenv("WORLDS_TRACE")) then tracelevel = 4 end if
+ 
+ --atom runBuffer,dbgBuffer  --DEV surely this would be better!
+ 
+@@ -1350,6 +1351,330 @@
+ --function debug(integer fileno, integer line, integer trclvl)
+ --procedure debug(integer line)
+ --DEV/SUG
++--
++-- Worlds tracing (added for Exercism's Worlds, see bin/run-program.sh in the test runner).
++--
++-- If WORLDS_TRACE is set when p interprets a program, the compiler emits a line op for
++--  every line of the main file (see apnds5() in psym.e), and tracelevel starts at 4.
++--  show_trace() then calls worlds_line() in place of the debugger, which sends each line
++--  that runs, and each variable it changes, to the calls pipe named by INTEROP_CALLS.
++--
++integer worlds_on = 0,          -- 1 once worlds_start() has opened the pipe
++        worlds_stopped = 0,     -- 1 once the line limit is reached
++        worlds_fn = -1,
++        worlds_limit = 10000,
++        worlds_count = 0
++
++-- One entry per live frame of the main file, innermost last.
++constant W_EBP = 1, W_RID = 2, W_RET = 3, W_LINE = 4, W_SYMS = 5, W_VALS = 6
++sequence worlds_frames = {}
++sequence worlds_gsyms = {}, worlds_gvals = {}
++-- For each line of the main file: 0 to report it, -1 to skip it, or the line to report
++--  in its place. "end for" runs on each pass of a loop, where the loop steps its counter,
++--  so it reports the "for" line. Every other "end" is skipped, including "end while",
++--  because the "while" line runs on each pass itself.
++sequence worlds_ends = {}
++
++function worlds_peek(atom addr)
++    if machine_bits()=32 then
++        return peek4s(addr)
++    end if
++    return peek8s(addr)
++end function
++
++-- Reads the object at addr, as getVal() does, but without IsBadReadPtr (Windows only).
++-- Sets novalue if the variable is unassigned.
++function worlds_get(atom addr, integer depth)
++    object result
++    integer vtyp, len
++    if machine_bits()=32 then
++        result = peek4s(addr)
++        if result<#40000000 then return result end if
++        result -= #40000000
++    else
++        result = peek8s(addr)
++        if result<#4000000000000000 then return result end if
++        result -= #4000000000000000
++    end if
++    if result=0 then
++        novalue = 1
++        return 0
++    end if
++    addr = result*4
++    vtyp = peek(addr-1)
++    if vtyp=#12 then
++        if machine_bits()=32 then
++            return float64_to_atom(peek({addr,8}))
++        end if
++        return float80_to_atom(peek({addr,10}))
++    end if
++    if machine_bits()=32 then
++        len = peek4s(addr-12)
++    else
++        len = peek8s(addr-24)
++    end if
++    if vtyp=#82 then
++        if len>10000 then len = 10000 end if
++        return peek({addr,len})
++    end if
++    result = {}
++    if depth>20 then return result end if
++    if len>1000 then len = 1000 end if
++    for i=1 to len do
++        result = append(result,worlds_get(addr,depth+1))
++        addr += machine_word()
++    end for
++    return result
++end function
++
++-- Returns {value}, or {} if the variable is unassigned.
++function worlds_read(integer symidx, integer frame4)
++    sequence ss = SymTab[symidx]
++    atom addr
++    if ss[S_NTyp]=S_TVar then
++        addr = frame4*4+ss[S_Tidx]*machine_word()
++    else
++        addr = ds4*4+ss[S_Slink]*machine_word()+iff(machine_bits()=32?16:24)
++    end if
++    novalue = 0
++    object o = worlds_get(addr,0)
++    if novalue then return {} end if
++    return {o}
++end function
++
++function worlds_escape(sequence s)
++    string out = ""
++    for i=1 to length(s) do
++        integer c = s[i]
++        if c='\\' then      out &= "\\\\"
++        elsif c='\t' then   out &= "\\t"
++        elsif c='\n' then   out &= "\\n"
++        elsif c='\r' then   out &= "\\r"
++        else                out &= c
++        end if
++    end for
++    return out
++end function
++
++-- Formats a value as a Phix literal: 7, 2.5, "abc" or {1,{2,3}}.
++function worlds_format(object x)
++    if integer(x) then
++        return sprintf("%d",x)
++    elsif atom(x) then
++        return sprintf("%.10g",x)
++    elsif string(x) then
++        string out = "\""
++        for i=1 to length(x) do
++            integer c = x[i]
++            if c='"' then       out &= "\\\""
++            elsif c='\\' then   out &= "\\\\"
++            elsif c='\t' then   out &= "\\t"
++            elsif c='\n' then   out &= "\\n"
++            elsif c='\r' then   out &= "\\r"
++            else                out &= c
++            end if
++        end for
++        return out & "\""
++    end if
++    string out = "{"
++    for i=1 to length(x) do
++        if i>1 then out &= "," end if
++        out &= worlds_format(x[i])
++    end for
++    return out & "}"
++end function
++
++procedure worlds_send(string event)
++    puts(worlds_fn,event&'\n')
++    flush(worlds_fn)
++end procedure
++
++function worlds_word(string s, integer start)
++    integer finish = start
++    while finish<=length(s) and not find(s[finish]," \t\r\n(") do
++        finish += 1
++    end while
++    return s[start..finish-1]
++end function
++
++procedure worlds_read_ends(sequence src)
++    sequence lines = {}, loops = {}
++    integer start = 1
++    for i=1 to length(src) do
++        if src[i]='\n' then
++            lines = append(lines,src[start..i-1])
++            start = i+1
++        end if
++    end for
++    lines = append(lines,src[start..$])
++    worlds_ends = repeat(0,length(lines))
++    for i=1 to length(lines) do
++        string s = trim(lines[i])
++        string word = worlds_word(s,1)
++        if find(word,{"for","while"}) then
++            loops = append(loops,i)
++        elsif word="end" then
++            worlds_ends[i] = -1
++            string block = worlds_word(trim(s[4..$]),1)
++            if find(block,{"for","while"}) and length(loops) then
++                if block="for" then
++                    worlds_ends[i] = loops[$]
++                end if
++                loops = loops[1..$-1]
++            end if
++        end if
++    end for
++end procedure
++
++function worlds_locals(integer rid)
++    sequence syms = {}
++    integer symidx = SymTab[rid][S_Parm1]
++    while symidx do
++        sequence ss = SymTab[symidx]
++        if ss[S_NTyp]=S_TVar and string(ss[S_Name]) then
++            syms &= symidx
++        end if
++        symidx = ss[S_Slink]
++    end while
++    return syms
++end function
++
++procedure worlds_start(integer fileno)
++    object path = getenv("INTEROP_CALLS")
++    if not string(path) then
++        tracelevel = 0
++        return
++    end if
++    worlds_fn = open(path,"wb")
++    if worlds_fn=-1 then
++        tracelevel = 0
++        return
++    end if
++    object limit = getenv("WORLDS_LINE_LIMIT")
++    if string(limit) then
++        worlds_limit = 0
++        for i=1 to length(limit) do
++            if limit[i]>='0' and limit[i]<='9' then
++                worlds_limit = worlds_limit*10+limit[i]-'0'
++            end if
++        end for
++    end if
++    worlds_read_ends(allfiles[fileno])
++    -- File-level variables of the main file. Those set before the first traced line
++    --  (such as "integer steps = 0", which needs no code) are taken as they are.
++    for i=T_constm1 to length(SymTab) do
++        object si = SymTab[i]
++        if sequence(si) and si[S_NTyp]=S_GVar2 and si[S_FPno]=fileno and string(si[S_Name]) then
++            worlds_gsyms &= i
++            worlds_gvals = append(worlds_gvals,worlds_read(i,0))
++        end if
++    end for
++    worlds_on = 1
++end procedure
++
++-- Sends the changes to frame j's variables, and to the main file's variables, as made by line.
++procedure worlds_diff(integer j, integer line)
++    sequence frame = worlds_frames[j],
++             syms = frame[W_SYMS],
++             vals = frame[W_VALS]
++    for i=1 to length(syms) do
++        sequence v = worlds_read(syms[i],frame[W_EBP])
++        if not equal(v,vals[i]) then
++            vals[i] = v
++            if length(v) then
++                worlds_send(sprintf("@variable_changed\t%d\t%s\t%s",{line,SymTab[syms[i]][S_Name],worlds_escape(worlds_format(v[1]))}))
++            end if
++        end if
++    end for
++    worlds_frames[j][W_VALS] = vals
++    for i=1 to length(worlds_gsyms) do
++        sequence v = worlds_read(worlds_gsyms[i],0)
++        if not equal(v,worlds_gvals[i]) then
++            worlds_gvals[i] = v
++            if length(v) then
++                worlds_send(sprintf("@variable_changed\t%d\t%s\t%s",{line,SymTab[worlds_gsyms[i]][S_Name],worlds_escape(worlds_format(v[1]))}))
++            end if
++        end if
++    end for
++end procedure
++
++-- The index in worlds_frames of the frame at f (an address), or 0.
++function worlds_find(atom f)
++    integer rid = worlds_peek(f+2*machine_word())
++    atom ret = worlds_peek(f+3*machine_word())
++    for j=length(worlds_frames) to 1 by -1 do
++        sequence wf = worlds_frames[j]
++        if wf[W_EBP]*4=f and wf[W_RID]=rid and wf[W_RET]=ret then
++            return j
++        end if
++    end for
++    return 0
++end function
++
++-- The index of the innermost tracked frame on the live chain from f outwards, or 0.
++function worlds_live(atom f)
++    while f!=0 do
++        integer j = worlds_find(f)
++        if j then return j end if
++        f = worlds_peek(f+5*machine_word())
++    end while
++    return 0
++end function
++
++procedure worlds_line(integer fileno, integer line)
++    if fileno!=1 then return end if
++    if not worlds_on then
++        worlds_start(fileno)
++        if not worlds_on then return end if
++    end if
++    if line<=length(worlds_ends) then
++        if worlds_ends[line]=-1 then return end if
++        if worlds_ends[line] then line = worlds_ends[line] end if
++    end if
++    atom f = ebp4*4
++    integer k = worlds_find(f),
++            top = length(worlds_frames),
++            live = k
++    if k=0 then
++        live = worlds_live(worlds_peek(f+5*machine_word()))
++    end if
++    if live then
++        -- Frames after live have returned. If any have, the line that called them
++        --  is running again, and it made the changes. Otherwise the last line of
++        --  the frame on top made them.
++        worlds_frames = worlds_frames[1..live]
++        worlds_diff(live,worlds_frames[live][W_LINE])
++    elsif top then
++        worlds_frames = {}
++    end if
++    if k=0 then
++        sequence syms = worlds_locals(active_routine),
++                 vals = repeat({},length(syms))
++        worlds_frames = append(worlds_frames,{ebp4,active_routine,worlds_peek(f+3*machine_word()),line,syms,vals})
++        k = length(worlds_frames)
++    end if
++    worlds_count += 1
++    if worlds_count>worlds_limit then
++        worlds_send(sprintf("@lines_stopped\t%d",{line}))
++        worlds_stopped = 1
++        tracelevel = 0
++        return
++    end if
++    worlds_send(sprintf("@line_started\t%d",{line}))
++    worlds_frames[k][W_LINE] = line
++    -- A new frame's parameters are set when its first line runs.
++    worlds_diff(k,line)
++end procedure
++
++-- p calls this once an interpreted program has finished, to send what its last line changed.
++global procedure worlds_finish()
++    if worlds_on and not worlds_stopped and length(worlds_frames) then
++        worlds_frames = worlds_frames[1..1]
++        worlds_frames[1][W_SYMS] = {}
++        worlds_diff(1,worlds_frames[1][W_LINE])
++    end if
++end procedure
++
+ procedure show_trace(integer line)
+ --
+ -- main command loop, invoked from opLnt
+@@ -1446,6 +1771,10 @@
+ --  ebp = s8[6]             -- current (at opLnt that is) stack frame
+ --  vsb_root = s8[7]        -- vsb_root containing "" ("")
+ 
++    if tracelevel=4 then
++        worlds_line(fileno,line)
++        return
++    end if
+     if stepover then
+         -- return 1 (0 would turn off trace) to execute more user app:
+         if vsb_root=saved_root then
+diff -ru a/eval.e b/eval.e
+--- a/eval.e	2026-12-29 02:49:34
++++ b/eval.e	2026-12-29 02:49:34
+@@ -10,6 +10,7 @@
+ --    (I have not used memory leak checking for a very long time,
+ --     I can live without, and it probably no longer works anyway)
+ 
++global integer interp_code = 0  -- what the interpreted program passed to abort()
+ global procedure Interpret()--bool mchk)
+     symtab[T_cmdlnflg] = 2 -- in command_line(), get stuff from symtab[T_fileset]
+     integer ebp4,   -- saved ebp, /4 as it shd be dword-aligned, then fits in an integer
+@@ -68,6 +69,10 @@
+             call :%pNewStack
+             mov ecx,[esp]           -- (keep for diagnostics)
+             call ecx
++            cmp eax,255
++            ja @f
++                mov [interp_code],eax
++          @@:
+             pop ecx
+ --          cmp [mchk],0
+ --          je @f
+@@ -109,6 +114,10 @@
+             call :%pNewStack
+             mov rcx,[rsp]           -- (keep for diagnostics)
+             call rcx
++            cmp rax,255
++            ja @f
++                mov [interp_code],rax
++          @@:
+             pop rcx
+ --          cmp [mchk],0
+ --          je @f
+diff -ru a/p.exw b/p.exw
+--- a/p.exw	2026-12-29 02:49:34
++++ b/p.exw	2026-12-29 02:49:34
+@@ -12,6 +12,7 @@
+ 
+ --include pmain.e   -- main parser
+ include eval.e  -- main parser
++include builtins\VM\pTrace.e -- worlds_finish()
+ 
+ --include profile.e -- profile, profile_time, and opStats reporting
+ --include builtins\VM\pProfile.e
+@@ -1993,7 +1994,8 @@
+ --          bool mchk = MCHK and length(ptab)=0 and opLntpcalled=0
+ --          Interpret(mchk)
+             Interpret()
+-            errorcode = 0   --DEV
++            errorcode = interp_code
++            worlds_finish()
+             free(DSvaddr)
+ --added 29/10/16: (probbly not rqd)
+             close(-9)
+diff -ru a/psym.e b/psym.e
+--- a/psym.e	2026-12-29 02:49:34
++++ b/psym.e	2026-12-29 02:49:34
+@@ -178,6 +178,8 @@
+ --without trace
+ --with trace
+ -- moved here 27/8/14:
++-- With WORLDS_TRACE set, every line of the main file gets a line op for pTrace.e.
++integer worlds_trace = sequence(getenv("WORLDS_TRACE"))
+ global procedure apnds5(object code)
+ integer opLnv
+ --DEV (bug) compilation (p -cp) sometimes toggles between these two for reasons unknown.
+@@ -195,7 +197,7 @@
+ --          elsif optset[OptProfileClone] then      opLnv = opLnpclone
+ --          elsif optset[OptProfileCoverage] then   opLnv = opLnpcover
+             elsif optset[OptProfileTime] then       opLnv = opLnpt
+-            elsif optset[OptTrace] then             opLnv = opLnt
++            elsif optset[OptTrace] or (worlds_trace and fileno=1) then opLnv = opLnt
+             end if
+         end if
+ --if s5=0 then ?9/0 end if
