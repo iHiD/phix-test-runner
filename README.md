@@ -64,7 +64,7 @@ The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named 
 The program's output, error output and exit code are its own.
 `bin/run-program-tests.sh` tests both scripts with the programs in `program-tests`, and `bin/run-tests-in-docker.sh` runs it after the golden tests.
 
-`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout` and `programs.executed_lines`, separated by tabs.
+`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout`, `programs.executed_lines` and `programs.stdout_per_line`, separated by tabs.
 
 ### Tracing lines
 
@@ -75,6 +75,10 @@ A routine's parameters are reported on the line that declares it.
 An `end for` line reports the `for` line, because that is where the loop steps its counter, and every other `end` line is skipped.
 A program compiled with `-c` has no trace calls, so `bin/run-program.sh` runs `main.exw` interpreted.
 After `WORLDS_LINE_LIMIT` lines (10000 if unset) the tracer sends `@lines_stopped` and turns itself off.
+The patch also hooks console output in `builtins/VM/pfileioN.e`.
+Before each write to stdout, it sends `@stdout_written` with the text and the line of `main.exw` that is printing it, found from the frames that are running, so a print inside a routine called from `main.exw` names the line that called it.
+The text also still goes to stdout, and the engine removes the parts that an event already covers.
+After the line limit, prints are sent with an empty line.
 File-level variables that are set without any code, such as `integer steps = 0`, have their value before the first line runs, so they are not reported.
 
 [test-runners]: https://github.com/exercism/docs/tree/main/building/tooling/test-runners
