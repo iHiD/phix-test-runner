@@ -64,7 +64,7 @@ The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named 
 The program's output, error output and exit code are its own.
 `bin/run-program-tests.sh` tests both scripts with the programs in `program-tests`, and `bin/run-tests-in-docker.sh` runs it after the golden tests.
 
-`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout` and `programs.executed_lines`, separated by tabs.
+`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout`, `programs.executed_lines`, `programs.stdout_per_line` and `programs.structured_errors`, separated by tabs.
 
 ### Tracing lines
 
@@ -75,7 +75,21 @@ A routine's parameters are reported on the line that declares it.
 An `end for` line reports the `for` line, because that is where the loop steps its counter, and every other `end` line is skipped.
 A program compiled with `-c` has no trace calls, so `bin/run-program.sh` runs `main.exw` interpreted.
 After `WORLDS_LINE_LIMIT` lines (10000 if unset) the tracer sends `@lines_stopped` and turns itself off.
+The patch also hooks console output in `builtins/VM/pfileioN.e`.
+Before each write to stdout, it sends `@stdout_written` with the text and the line of `main.exw` that is printing it, found from the frames that are running, so a print inside a routine called from `main.exw` names the line that called it.
+The text also still goes to stdout, and the engine removes the parts that an event already covers.
+After the line limit, prints are sent with an empty line.
 File-level variables that are set without any code, such as `integer steps = 0`, have their value before the first line runs, so they are not reported.
+
+### Errors
+
+If the build fails, `bin/build-program.sh` passes p's error to `program/compile-error.awk`, which sends `@error_raised` with the line, the message, the file, the column and the error's three lines as printed.
+The kind is `syntax` if the message says something is expected, missing, unexpected, invalid or unrecognised, or is an illegal use of a reserved word, and `compile` otherwise.
+p cuts the start of a long line and puts `..` in front, so the script finds the column again in the student's line.
+
+After a run-time error, Phix writes `ex.err` and then calls the crash routine in `interop.e`.
+That routine sends `@error_raised` with the kind `runtime`, the line in `main.exw` and the message, then one `@error_frame_added` for each routine that was running, innermost first.
+The error's type is empty, because Phix gives errors no class.
 
 [test-runners]: https://github.com/exercism/docs/tree/main/building/tooling/test-runners
 [golden]: https://ro-che.info/articles/2017-12-04-golden-tests

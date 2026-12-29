@@ -26,14 +26,14 @@ fi
 # the pipe until it closes also reads the program's calls.
 if [ -n "${INTEROP_CALLS:-}" ]; then
     exec 9> "${INTEROP_CALLS}"
-    printf '@launched\tprograms.stdout\tprograms.executed_lines\n' >&9
+    printf '@launched\tprograms.stdout\tprograms.executed_lines\tprograms.stdout_per_line\tprograms.structured_errors\n' >&9
 fi
 
 cd "$1" || exit 1
 
 # p interprets main.exw, because only an interpreted program reaches pTrace.e, which
 # the Dockerfile patches to send each line of main.exw that runs, and each variable it
-# changes, to the calls pipe. WORLDS_TRACE turns that on.
+# changes, to the calls pipe, and each print to stdout with its line. WORLDS_TRACE turns that on.
 # -batch stops p printing the error report and waiting for the Enter key after an error,
 # because interop.e reports the error from ex.err.
 export WORLDS_TRACE=1
