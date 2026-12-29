@@ -14,11 +14,11 @@
 set -uo pipefail
 
 # bin/run-program.sh sends this line before the program starts.
-launched=$'@launched\tprograms.stdout\tprograms.executed_lines\n'
+launched=$'@launched\tprograms.stdout\tprograms.executed_lines\tprograms.stdout_per_line\n'
 exit_code=0
 
 build_dir="$(mktemp -d)"
-for program in maze variables; do
+for program in maze variables prints; do
   cp -r "program-tests/${program}" "${build_dir}/${program}"
   if output="$(bin/build-program.sh "${build_dir}/${program}" 2>&1)" && [[ -z "${output}" ]]; then
     echo "${program} builds and the build prints nothing: passed"
@@ -68,11 +68,11 @@ function check {
 }
 
 check "calls carry their lines and replies reach the program" \
-  "${launched}"$'program_started\t1\n@line_started\t3\nmove\t3\n@line_started\t4\ncan_move\t4\n@line_started\t5\nturn_left\t5\n@line_started\t15\n@line_started\t11\n@line_started\t12\n' "finished" 3 \
+  "${launched}"$'program_started\t1\n@line_started\t3\nmove\t3\n@line_started\t4\ncan_move\t4\n@line_started\t5\nturn_left\t5\n@line_started\t15\n@line_started\t11\n@stdout_written\t11\tfinished\\n\n@line_started\t12\n' "finished" 3 \
   'ok' 'ok' 'ok\ttrue' 'ok'
 
 check "a false reply takes the other branch" \
-  "${launched}"$'program_started\t1\n@line_started\t3\nmove\t3\n@line_started\t4\ncan_move\t4\n@line_started\t7\nturn_right\t7\n@line_started\t15\n@line_started\t11\n@line_started\t12\n' "finished" 3 \
+  "${launched}"$'program_started\t1\n@line_started\t3\nmove\t3\n@line_started\t4\ncan_move\t4\n@line_started\t7\nturn_right\t7\n@line_started\t15\n@line_started\t11\n@stdout_written\t11\tfinished\\n\n@line_started\t12\n' "finished" 3 \
   'ok' 'ok' 'ok\tfalse' 'ok'
 
 check "an error reply stops the program with exit code 1" \
@@ -86,6 +86,10 @@ check "a done reply stops the program with exit code 0" \
 program=variables
 check "lines and the variables they change are traced" \
   "${launched}"$'program_started\t1\n@line_started\t13\n@line_started\t3\n@variable_changed\t3\tn\t2\n@line_started\t4\n@variable_changed\t4\tdone\t0\n@line_started\t5\n@variable_changed\t5\ti\t1\n@line_started\t6\nmove\t6\n@line_started\t7\n@variable_changed\t7\tdone\t1\n@line_started\t5\n@variable_changed\t5\ti\t2\n@line_started\t6\nmove\t6\n@line_started\t7\n@variable_changed\t7\tdone\t2\n@line_started\t5\n@variable_changed\t5\ti\t3\n@line_started\t9\n@variable_changed\t13\tsteps\t2\n@line_started\t14\n@variable_changed\t14\tnames\t{"a","b"}\n' "" 0
+
+program=prints
+check "prints are sent with the line that prints them" \
+  "${launched}"$'program_started\t1\n@line_started\t7\n@line_started\t3\n@variable_changed\t3\tname\t"bob"\n@line_started\t4\n@stdout_written\t7\thi bob\\n\n@line_started\t8\n@stdout_written\t8\t7\n@stdout_written\t8\t\\n\n' $'hi bob\n7' 0
 
 work_dir="$(mktemp -d)"
 cp -r program-tests/syntax-error "${work_dir}/program"

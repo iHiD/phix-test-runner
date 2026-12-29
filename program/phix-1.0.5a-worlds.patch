@@ -1,6 +1,6 @@
 diff -ru a/builtins/VM/pTrace.e b/builtins/VM/pTrace.e
---- a/builtins/VM/pTrace.e	2026-12-29 02:49:34
-+++ b/builtins/VM/pTrace.e	2026-12-29 02:49:34
+--- a/builtins/VM/pTrace.e	2026-12-29 06:15:06
++++ b/builtins/VM/pTrace.e	2026-12-29 06:15:06
 @@ -189,6 +189,7 @@
  
  --DEV rename as traceon?
@@ -9,7 +9,7 @@ diff -ru a/builtins/VM/pTrace.e b/builtins/VM/pTrace.e
  
  --atom runBuffer,dbgBuffer  --DEV surely this would be better!
  
-@@ -1350,6 +1351,330 @@
+@@ -1350,6 +1351,375 @@
  --function debug(integer fileno, integer line, integer trclvl)
  --procedure debug(integer line)
  --DEV/SUG
@@ -36,6 +36,8 @@ diff -ru a/builtins/VM/pTrace.e b/builtins/VM/pTrace.e
 +--  so it reports the "for" line. Every other "end" is skipped, including "end while",
 +--  because the "while" line runs on each pass itself.
 +sequence worlds_ends = {}
++integer worlds_hooked = 0   -- set by :%opClrDbg when ::puts1 called it
++atom worlds_slot = 0
 +
 +function worlds_peek(atom addr)
 +    if machine_bits()=32 then
@@ -231,6 +233,7 @@ diff -ru a/builtins/VM/pTrace.e b/builtins/VM/pTrace.e
 +            worlds_gvals = append(worlds_gvals,worlds_read(i,0))
 +        end if
 +    end for
++    worlds_slot = allocate(2*machine_word())
 +    worlds_on = 1
 +end procedure
 +
@@ -337,10 +340,52 @@ diff -ru a/builtins/VM/pTrace.e b/builtins/VM/pTrace.e
 +    end if
 +end procedure
 +
++--
++-- ::puts1 in pfileioN.e calls :%opClrDbg before each write to the console. If tracing
++--  has started, :%opClrDbg stores the object and the handle in worlds_slot and calls
++--  worlds_puts(), which sends what goes to stdout with the line of the main file printing it.
++--
++-- Sends what ::puts1 is about to write to stdout, with the line of the main file that is printing it.
++procedure worlds_puts()
++    if worlds_peek(worlds_slot+machine_word())!=1 then return end if
++    novalue = 0
++    object o = worlds_get(worlds_slot,0)
++    if novalue then return end if
++    string text = ""
++    if atom(o) then
++        text &= and_bits(floor(o),#FF)
++    else
++        for i=1 to length(o) do
++            if atom(o[i]) then text &= and_bits(floor(o[i]),#FF) end if
++        end for
++    end if
++    if length(text)=0 then return end if
++    string line = ""
++    if not worlds_stopped then
++        atom frame
++        #ilASM{
++            [32]
++                mov eax,ebp
++                lea edi,[frame]
++                call :%pStoreMint
++            [64]
++                mov rax,rbp
++                lea rdi,[frame]
++                call :%pStoreMint
++            []
++              }
++        integer j = worlds_live(worlds_peek(frame+5*machine_word()))
++        if j then
++            line = sprintf("%d",worlds_frames[j][W_LINE])
++        end if
++    end if
++    worlds_send("@stdout_written\t"&line&"\t"&worlds_escape(text))
++end procedure
++
  procedure show_trace(integer line)
  --
  -- main command loop, invoked from opLnt
-@@ -1446,6 +1771,10 @@
+@@ -1446,6 +1816,10 @@
  --  ebp = s8[6]             -- current (at opLnt that is) stack frame
  --  vsb_root = s8[7]        -- vsb_root containing "" ("")
  
@@ -351,9 +396,70 @@ diff -ru a/builtins/VM/pTrace.e b/builtins/VM/pTrace.e
      if stepover then
          -- return 1 (0 would turn off trace) to execute more user app:
          if vsb_root=saved_root then
+@@ -1919,7 +2293,22 @@
+                 jmp $_il                            -- jmp code:debug_screen(0)
+               ::clrdbgret   
+ --*/
++        [64]
++            cmp rcx,#57524C44
++            jne @f
++            cmp [worlds_on],1
++            jne @f
++                mov rcx,[worlds_slot]
++                mov [rcx],rdx
++                mov [rcx+8],rax
++                mov [worlds_hooked],1
++          @@:
++        []
+           }
++            if worlds_hooked=1 then
++                worlds_hooked = 0
++                worlds_puts()
++            end if
+ --clear_debug()
+             if needclr then
+                 needclr = 0
+@@ -1954,3 +2343,16 @@
+ --*/
+ --!*/
+ 
++
++#ilASM{ jmp :worldsputsend
++    :!worldsPuts
++        [32]
++            push dword[esp]
++        [64]
++            push qword[rsp]
++            mov rcx,#57524C44
++            call :%opClrDbg
++        []
++            ret
++      ::worldsputsend
++      }
+diff -ru a/builtins/VM/pfileioN.e b/builtins/VM/pfileioN.e
+--- a/builtins/VM/pfileioN.e	2026-12-29 06:15:06
++++ b/builtins/VM/pfileioN.e	2026-12-29 06:15:06
+@@ -4944,7 +4944,16 @@
+       ::putstdout
+             mov rax,[stdout]
+       @@:
+---      #ilASM{ call :%opClrDbg }
++        push rax
++        push rdx
++        -- In a program that has no pTrace.e (any program compiled with -c), this is
++        --  "call 0", which only pushes the return address. Otherwise :!worldsPuts
++        --  leaves a copy of it, so the add below is right either way.
++        call :!worldsPuts
++        add rsp,8
++        pop rdx
++        pop rax
++        mov r15,h4
+         cmp rdx,r15
+         jl @f
+             -- nb: pilx86.e is expected to opUnassigned rdx (and rax)
 diff -ru a/eval.e b/eval.e
---- a/eval.e	2026-12-29 02:49:34
-+++ b/eval.e	2026-12-29 02:49:34
+--- a/eval.e	2026-12-29 06:15:06
++++ b/eval.e	2026-12-29 06:15:06
 @@ -10,6 +10,7 @@
  --    (I have not used memory leak checking for a very long time,
  --     I can live without, and it probably no longer works anyway)
@@ -385,8 +491,8 @@ diff -ru a/eval.e b/eval.e
  --          cmp [mchk],0
  --          je @f
 diff -ru a/p.exw b/p.exw
---- a/p.exw	2026-12-29 02:49:34
-+++ b/p.exw	2026-12-29 02:49:34
+--- a/p.exw	2026-12-29 06:15:06
++++ b/p.exw	2026-12-29 06:15:06
 @@ -12,6 +12,7 @@
  
  --include pmain.e   -- main parser
@@ -406,8 +512,8 @@ diff -ru a/p.exw b/p.exw
  --added 29/10/16: (probbly not rqd)
              close(-9)
 diff -ru a/psym.e b/psym.e
---- a/psym.e	2026-12-29 02:49:34
-+++ b/psym.e	2026-12-29 02:49:34
+--- a/psym.e	2026-12-29 06:15:06
++++ b/psym.e	2026-12-29 06:15:06
 @@ -178,6 +178,8 @@
  --without trace
  --with trace

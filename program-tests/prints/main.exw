@@ -1,0 +1,8 @@
+include maze.e
+
+function greet(string name)
+    return "hi " & name
+end function
+
+puts(1, greet("bob") & "\n")
+? 7
