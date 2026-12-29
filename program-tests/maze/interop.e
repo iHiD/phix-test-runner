@@ -109,21 +109,104 @@ global function as_number(string reply)
     return to_number(reply)
 end function
 
--- After a run-time error Phix prints the error to stdout and writes it to ex.err.
--- The engine looks for the error's line in stderr, so this copies the line that names it.
+-- Writes a tab, a new line, a carriage return and a backslash as \t, \n, \r and \\,
+-- so that a field of an event stays on one line.
+function escape(string text)
+    string result = ""
+    for i = 1 to length(text) do
+        integer c = text[i]
+        if c = '\\' then
+            result &= "\\\\"
+        elsif c = '\t' then
+            result &= "\\t"
+        elsif c = '\n' then
+            result &= "\\n"
+        elsif c = '\r' then
+            result &= "\\r"
+        else
+            result &= c
+        end if
+    end for
+    return result
+end function
+
+-- Splits a place in ex.err, such as "/x/main.exw:4 in function pick()", into its
+-- line, its file's name and its routine's name, which is empty at the top level.
+function place(string text)
+    string where = text, routine = ""
+    integer at = match(" in ", text)
+    if at then
+        where = text[1..at - 1]
+        routine = text[at + 4..$]
+        integer space = find(' ', routine)
+        if space then
+            routine = routine[space + 1..$]
+        end if
+        if length(routine) >= 2 and routine[$ - 1..$] = "()" then
+            routine = routine[1..$ - 2]
+        end if
+    end if
+    integer colon = rfind(':', where)
+    if colon = 0 then
+        return {"", where, routine}
+    end if
+    string file = where[1..colon - 1]
+    integer slash = rfind('/', file)
+    return {where[colon + 1..$], file[slash + 1..$], routine}
+end function
+
+-- After a run-time error, Phix writes the error to ex.err and then calls this routine.
+-- ex.err starts with the place where the error happened and the message, then the
+-- routine's variables, then a "... called from" line for each caller, outermost last.
+-- A type error shows the source line and a caret line before the message.
+-- This sends the error and its frames to the calls pipe. The engine also looks for
+-- the error's line in stderr, so this copies the line that names main.exw there.
 function crashed(object /*unused*/)
     object lines = get_text("ex.err", GT_LF_STRIPPED)
-    if sequence(lines) then
-        for i = 1 to length(lines) do
-            if match("Global & Local Variables", lines[i]) then
-                exit
-            end if
-            if match("main.exw:", lines[i]) then
-                puts(2, lines[i] & "\n")
-                exit
-            end if
-        end for
+    if atom(lines) or length(lines) < 2 then
+        return 0
     end if
+    sequence frames = {place(lines[1])}
+    string message = lines[2]
+    integer first = 3
+    if length(lines) >= 3 and length(trim(lines[3])) and trim(lines[3])[1] = '^' then
+        message = trim(trim(lines[3])[2..$])
+        first = 4
+    end if
+    for i = 1 to length(lines) do
+        if match("Global & Local Variables", lines[i]) then
+            exit
+        end if
+        if match("main.exw:", lines[i]) then
+            puts(2, lines[i] & "\n")
+            exit
+        end if
+    end for
+    for i = first to length(lines) do
+        if match("Global & Local Variables", lines[i]) then
+            exit
+        end if
+        if match("... called from ", lines[i]) = 1 then
+            frames = append(frames, place(lines[i][17..$]))
+        end if
+    end for
+    string line = ""
+    for i = 1 to length(frames) do
+        if frames[i][2] = "main.exw" then
+            line = frames[i][1]
+            exit
+        end if
+    end for
+    -- Phix has closed every file before it calls this routine, so it opens the pipe again.
+    integer events = open(calls_path, "ab")
+    if events = -1 then
+        return 0
+    end if
+    puts(events, "@error_raised\truntime\t" & line & "\t\t" & escape(message) & "\n")
+    for i = 1 to length(frames) do
+        puts(events, "@error_frame_added\t" & frames[i][1] & "\t" & escape(frames[i][2]) & "\t" & escape(frames[i][3]) & "\n")
+    end for
+    close(events)
     return 0
 end function
 crash_routine(routine_id("crashed"))

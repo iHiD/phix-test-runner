@@ -1,0 +1,8 @@
+include maze.e
+
+function pick(sequence s, integer i)
+    return s[i]
+end function
+
+move()
+? pick({1, 2}, 5)
