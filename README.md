@@ -64,7 +64,17 @@ The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named 
 The program's output, error output and exit code are its own.
 `bin/run-program-tests.sh` tests both scripts with the programs in `program-tests`, and `bin/run-tests-in-docker.sh` runs it after the golden tests.
 
-`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's feature: `@launched`, then `programs.stdout`, separated by tabs.
+`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout` and `programs.structured_errors`, separated by tabs.
+
+### Errors
+
+If the build fails, `bin/build-program.sh` passes p's error to `program/compile-error.awk`, which sends `@error_raised` with the line, the message, the file, the column and the error's three lines as printed.
+The kind is `syntax` if the message says something is expected, missing, unexpected, invalid or unrecognised, or is an illegal use of a reserved word, and `compile` otherwise.
+p cuts the start of a long line and puts `..` in front, so the script finds the column again in the student's line.
+
+After a run-time error, Phix writes `ex.err` and then calls the crash routine in `interop.e`.
+That routine sends `@error_raised` with the kind `runtime`, the line in `main.exw` and the message, then one `@error_frame_added` for each routine that was running, innermost first.
+The error's type is empty, because Phix gives errors no class.
 
 [test-runners]: https://github.com/exercism/docs/tree/main/building/tooling/test-runners
 [golden]: https://ro-che.info/articles/2017-12-04-golden-tests
